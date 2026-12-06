@@ -68,8 +68,8 @@ function showMedia(index){
   $("mediaPosition").textContent="Item "+(currentIndex+1)+" of "+currentItems.length+" · "+(item.kind==="photo"?"Photo":"Video");
   $("previousMediaBtn").disabled=currentItems.length<2;
   $("nextMediaBtn").disabled=currentItems.length<2;
-  $("mp3Btn").disabled=item.kind!=="video";
-  $("mp3Btn").title=item.kind==="video"?"Download audio":"Audio not available for this photo";
+  $("mp3Btn").disabled=!currentItems.some(entry=>entry.kind==="video");
+  $("mp3Btn").title=currentItems.some(entry=>entry.kind==="video")?"Download audio from available video":"Audio not available";
   $("mp4Btn").textContent=currentItems.length>1?"Download all (ZIP)":(item.kind==="photo"?"Download photo":"Download video");
 }
 $("previousMediaBtn").addEventListener("click",()=>showMedia(currentIndex-1));
