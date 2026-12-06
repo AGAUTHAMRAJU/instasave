@@ -5,14 +5,17 @@ from pathlib import Path
 from urllib.parse import urlparse
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from contextlib import contextmanager
 import imageio_ffmpeg
 import logging
 import mimetypes
 import re
+import threading
 import time
 import uuid
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024  # API accepts only a tiny JSON URL payload.
 
 limiter = Limiter(
     get_remote_address,
@@ -31,26 +34,43 @@ CORS(
 DOWNLOAD_DIR = Path("downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
 
-# imageio-ffmpeg supplies an FFmpeg binary without requiring a system install.
+# FFmpeg is bundled by imageio-ffmpeg; no system binary is required.
 FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
 
 preview_cache = {}
 PREVIEW_TTL_SECONDS = 15 * 60
 
+# Limit expensive yt-dlp/FFmpeg jobs so a burst cannot exhaust the free instance.
+JOB_SLOTS = threading.BoundedSemaphore(value=2)
+
+
+@contextmanager
+def extraction_slot():
+    acquired = JOB_SLOTS.acquire(blocking=False)
+    if not acquired:
+        raise RuntimeError("InstaSave is busy processing other requests. Please try again shortly.")
+    try:
+        yield
+    finally:
+        JOB_SLOTS.release()
+
 
 def valid_reel_url(media_url):
-    if not isinstance(media_url, str):
+    if not isinstance(media_url, str) or len(media_url) > 2048:
         return False
 
-    parsed = urlparse(media_url.strip())
-    return (
-        parsed.scheme == "https"
-        and parsed.hostname in {"instagram.com", "www.instagram.com"}
-        and parsed.port in (None, 443)
-        and parsed.username is None
-        and parsed.password is None
-        and re.fullmatch(r"/(reel|reels)/[^/]+/?", parsed.path) is not None
-    )
+    try:
+        parsed = urlparse(media_url.strip())
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname in {"instagram.com", "www.instagram.com"}
+            and parsed.port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None
+            and re.fullmatch(r"/(reel|reels)/[^/]+/?", parsed.path) is not None
+        )
+    except ValueError:
+        return False
 
 
 def ydl_options(output_template=None):
@@ -61,7 +81,6 @@ def ydl_options(output_template=None):
         "socket_timeout": 30,
         "max_filesize": 100 * 1024 * 1024,
         "ffmpeg_location": FFMPEG_PATH,
-        # Prefer separate MP4 video + M4A audio, then a combined MP4.
         "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
         "merge_output_format": "mp4",
     }
@@ -82,11 +101,9 @@ def safe_owner_name(info):
 
 def downloaded_file_path(ydl, info):
     candidates = []
-
     for item in info.get("requested_downloads") or []:
         if item.get("filepath"):
             candidates.append(Path(item["filepath"]))
-
     if info.get("_filename"):
         candidates.append(Path(info["_filename"]))
 
@@ -96,7 +113,6 @@ def downloaded_file_path(ydl, info):
     for candidate in candidates:
         if candidate.exists() and candidate.is_file():
             return candidate
-
     raise FileNotFoundError("The processed video file was not created.")
 
 
@@ -111,7 +127,18 @@ def cleanup_expired_previews():
                 app.logger.warning("Could not remove expired preview file: %s", value["path"])
 
 
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
 @app.get("/api/health")
+@limiter.limit("30 per minute")
 def health():
     return jsonify({
         "success": True,
@@ -120,7 +147,7 @@ def health():
 
 
 @app.post("/api/inspect")
-@limiter.limit("10 per minute")
+@limiter.limit("5 per minute")
 def inspect_reel():
     data = request.get_json(silent=True) or {}
     media_url = data.get("url", "")
@@ -134,16 +161,13 @@ def inspect_reel():
     preview_path = None
     try:
         cleanup_expired_previews()
-
         preview_id = uuid.uuid4().hex
         output_template = str(DOWNLOAD_DIR / f"preview_{preview_id}.%(ext)s")
 
-        with YoutubeDL(ydl_options(output_template)) as ydl:
-            info = ydl.extract_info(media_url.strip(), download=True)
-            preview_path = downloaded_file_path(ydl, info)
-
-        if preview_path.suffix.lower() != ".mp4":
-            app.logger.warning("Preview output is not MP4: %s", preview_path.suffix)
+        with extraction_slot():
+            with YoutubeDL(ydl_options(output_template)) as ydl:
+                info = ydl.extract_info(media_url.strip(), download=True)
+                preview_path = downloaded_file_path(ydl, info)
 
         preview_cache[preview_id] = {
             "path": preview_path,
@@ -159,6 +183,10 @@ def inspect_reel():
             "duration": info.get("duration")
         })
 
+    except RuntimeError as error:
+        if preview_path and preview_path.exists():
+            preview_path.unlink(missing_ok=True)
+        return jsonify({"success": False, "message": str(error)}), 503
     except Exception as error:
         app.logger.exception("Reel preview preparation failed: %s", error)
         if preview_path and preview_path.exists():
@@ -189,13 +217,12 @@ def preview_reel(preview_id):
         conditional=True,
         etag=True
     )
-    response.headers["Cache-Control"] = "no-store"
     response.headers["Accept-Ranges"] = "bytes"
     return response
 
 
 @app.post("/api/download")
-@limiter.limit("5 per minute")
+@limiter.limit("3 per minute")
 def download():
     data = request.get_json(silent=True) or {}
     media_url = data.get("url", "")
@@ -211,9 +238,10 @@ def download():
         job_id = uuid.uuid4().hex
         output_template = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
 
-        with YoutubeDL(ydl_options(output_template)) as ydl:
-            info = ydl.extract_info(media_url.strip(), download=True)
-            filename = downloaded_file_path(ydl, info)
+        with extraction_slot():
+            with YoutubeDL(ydl_options(output_template)) as ydl:
+                info = ydl.extract_info(media_url.strip(), download=True)
+                filename = downloaded_file_path(ydl, info)
 
         download_name = f"{safe_owner_name(info)}_video_from_instasave_goutham{filename.suffix}"
 
@@ -229,6 +257,10 @@ def download():
             mimetype=mimetypes.guess_type(str(filename))[0] or "application/octet-stream"
         )
 
+    except RuntimeError as error:
+        if filename and filename.exists():
+            filename.unlink(missing_ok=True)
+        return jsonify({"success": False, "message": str(error)}), 503
     except Exception as error:
         app.logger.exception("Reel download failed: %s", error)
         if filename and filename.exists():
@@ -237,6 +269,14 @@ def download():
             "success": False,
             "message": "Unable to download this Reel. Please try another public link."
         }), 500
+
+
+@app.errorhandler(413)
+def request_too_large(error):
+    return jsonify({
+        "success": False,
+        "message": "Request is too large. Please send only an Instagram Reel link."
+    }), 413
 
 
 @app.errorhandler(429)
