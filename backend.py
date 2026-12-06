@@ -1,6 +1,7 @@
 from flask import Flask, request, jsonify, send_file, after_this_request
 from flask_cors import CORS
 from yt_dlp import YoutubeDL
+import instaloader
 from pathlib import Path
 from urllib.parse import urlparse
 from flask_limiter import Limiter
@@ -161,6 +162,35 @@ def extract_with_gallery_dl(media_url, target_dir):
     return files
 
 
+def extract_with_instaloader(media_url, target_dir):
+    """Try Instaloader for public single posts and mixed-media carousels."""
+    match = re.search(r"/(?:p|reel|reels)/([^/?#]+)", urlparse(media_url).path)
+    if not match:
+        raise RuntimeError("This Instagram URL is not a supported single post or Reel URL.")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    loader = instaloader.Instaloader(
+        dirname_pattern=str(target_dir),
+        filename_pattern="{shortcode}_{mediaid}",
+        download_pictures=True,
+        download_videos=True,
+        download_video_thumbnails=False,
+        download_geotags=False,
+        download_comments=False,
+        save_metadata=False,
+        compress_json=False,
+        post_metadata_txt_pattern="",
+        max_connection_attempts=1,
+        request_timeout=15,
+        quiet=True,
+    )
+    post = instaloader.Post.from_shortcode(loader.context, match.group(1))
+    loader.download_post(post, target="")
+    files = list_media_files(target_dir)
+    if not files:
+        raise RuntimeError("Instaloader did not return any media files.")
+    return files
+
+
 def extract_instagram_gallery(media_url, target_dir):
     """
     Use the video-focused extractor for Reels and gallery-dl for posts.
@@ -171,10 +201,12 @@ def extract_instagram_gallery(media_url, target_dir):
     path = urlparse(media_url).path.lower()
     is_reel = path.startswith(("/reel/", "/reels/"))
 
+    # Photo posts and mixed carousels need image-aware extractors; yt-dlp
+    # is retained only as a final video-capable fallback.
     attempts = (
-        (extract_with_ytdlp, extract_with_gallery_dl)
+        (extract_with_ytdlp, extract_with_gallery_dl, extract_with_instaloader)
         if is_reel
-        else (extract_with_gallery_dl, extract_with_ytdlp)
+        else (extract_with_gallery_dl, extract_with_instaloader, extract_with_ytdlp)
     )
     errors = []
     for extractor in attempts:
