@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 import uuid
+import zipfile
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 8 * 1024  # API accepts only a tiny JSON URL payload.
@@ -109,6 +110,25 @@ def ydl_options(output_template=None, media_format="mp4"):
     return options
 
 
+
+def extract_instagram_gallery(media_url, target_dir):
+    target_dir.mkdir(parents=True, exist_ok=True)
+    command = [
+        shutil.which("gallery-dl") or "gallery-dl",
+        "--no-input", "--quiet", "--directory", str(target_dir),
+        "--filename", "{num:>02}.{extension}", media_url
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=150)
+    files = sorted(
+        (path for path in target_dir.iterdir() if path.is_file() and not path.name.endswith(".part")),
+        key=lambda path: path.name
+    )
+    if result.returncode != 0 or not files:
+        detail = (result.stderr or result.stdout or "No media was returned").strip()
+        raise RuntimeError(detail[-1200:])
+    return files
+
+
 def safe_owner_name(info):
     owner = (
         info.get("uploader")
@@ -147,10 +167,11 @@ def cleanup_expired_previews():
     for key, value in list(preview_cache.items()):
         if now - value["created"] > PREVIEW_TTL_SECONDS:
             preview_cache.pop(key, None)
-            try:
-                value["path"].unlink(missing_ok=True)
-            except OSError:
-                app.logger.warning("Could not remove expired preview file: %s", value["path"])
+            paths = value.get("paths", [])
+            for path in paths:
+                path.unlink(missing_ok=True)
+            if paths:
+                shutil.rmtree(paths[0].parent, ignore_errors=True)
 
 def cleanup_orphaned_files():
     """Remove abandoned temporary media left behind by interrupted requests/restarts."""
@@ -209,77 +230,40 @@ def health():
 def inspect_reel():
     data = request.get_json(silent=True) or {}
     media_url = data.get("url", "")
-
     if not valid_instagram_media_url(media_url):
-        return jsonify({
-            "success": False,
-            "message": "Please enter a valid public Instagram Reel, post, or story link."
-        }), 400
-
-    preview_path = None
+        return jsonify({"success": False, "message": "Please enter a valid public Instagram media link."}), 400
+    preview_dir = None
     try:
         cleanup_expired_previews()
         cleanup_orphaned_files()
         preview_id = uuid.uuid4().hex
-        output_template = str(DOWNLOAD_DIR / f"preview_{preview_id}.%(ext)s")
-
+        preview_dir = DOWNLOAD_DIR / ("preview_" + preview_id)
         with extraction_slot():
-            with YoutubeDL(ydl_options(output_template)) as ydl:
-                info = ydl.extract_info(media_url.strip(), download=True)
-                preview_path = downloaded_file_path(ydl, info)
-
-        preview_cache[preview_id] = {
-            "path": preview_path,
-            "created": time.time()
-        }
-
-        return jsonify({
-            "success": True,
-            "title": info.get("title") or "Instagram Reel",
-            "owner": safe_owner_name(info),
-            "thumbnail": info.get("thumbnail"),
-            "preview_url": f"{FRONTEND_URL}/api/preview/{preview_id}",
-            "duration": info.get("duration")
-        })
-
-    except RuntimeError as error:
-        if preview_path and preview_path.exists():
-            preview_path.unlink(missing_ok=True)
-        return jsonify({"success": False, "message": str(error)}), 503
+            files = extract_instagram_gallery(media_url.strip(), preview_dir)
+        items = []
+        for index, path in enumerate(files):
+            kind = "video" if path.suffix.lower() in {".mp4", ".mov", ".m4v", ".webm"} else "photo"
+            items.append({"kind": kind, "url": FRONTEND_URL + "/api/preview/" + preview_id + "/" + str(index), "name": path.name})
+        preview_cache[preview_id] = {"paths": files, "created": time.time()}
+        return jsonify({"success": True, "title": "Instagram media", "owner": "public Instagram", "items": items, "count": len(items), "has_video": any(item["kind"] == "video" for item in items)})
     except Exception as error:
         app.logger.exception("Instagram media preview preparation failed: %s", error)
-        if preview_path and preview_path.exists():
-            preview_path.unlink(missing_ok=True)
-        error_text = str(error).lower()
-        if "there is no video in this post" in error_text:
-            message = "This Instagram post does not contain a video. InstaSave can process video Reels, video posts, and supported video stories only."
-        else:
-            message = "Unable to prepare this public Instagram media. It may be expired, unavailable, or require login."
-        return jsonify({"success": False, "message": message}), 400
+        if preview_dir and preview_dir.exists():
+            shutil.rmtree(preview_dir, ignore_errors=True)
+        return jsonify({"success": False, "message": "Unable to access this public Instagram media. It may be expired, unavailable, or require login."}), 400
 
 
-@app.get("/api/preview/<preview_id>")
-@limiter.limit("30 per minute")
-def preview_reel(preview_id):
+@app.get("/api/preview/<preview_id>/<int:index>")
+@limiter.limit("60 per minute")
+def preview_reel(preview_id, index):
     cleanup_expired_previews()
     item = preview_cache.get(preview_id)
-
-    if not item or not item["path"].exists():
-        return jsonify({
-            "success": False,
-            "message": "Preview expired. Please load the Instagram media again."
-        }), 404
-
-    content_type = mimetypes.guess_type(str(item["path"]))[0] or "video/mp4"
-    response = send_file(
-        item["path"],
-        mimetype=content_type,
-        as_attachment=False,
-        conditional=True,
-        etag=True
-    )
-    response.headers["Accept-Ranges"] = "bytes"
-    return response
+    if not item or index < 0 or index >= len(item.get("paths", [])):
+        return jsonify({"success": False, "message": "Preview expired. Please load the Instagram media again."}), 404
+    path = item["paths"][index]
+    if not path.exists():
+        return jsonify({"success": False, "message": "Preview expired. Please load the Instagram media again."}), 404
+    return send_file(path, mimetype=mimetypes.guess_type(str(path))[0] or "application/octet-stream", as_attachment=False, conditional=True, etag=True)
 
 
 @app.post("/api/download")
@@ -287,57 +271,44 @@ def preview_reel(preview_id):
 def download():
     data = request.get_json(silent=True) or {}
     media_url = data.get("url", "")
-
     if not valid_instagram_media_url(media_url):
-        return jsonify({
-            "success": False,
-            "message": "Please enter a valid HTTPS Instagram Reel link."
-        }), 400
-
-    filename = None
+        return jsonify({"success": False, "message": "Please enter a valid public Instagram media link."}), 400
+    media_format = str(data.get("format", "original")).lower()
+    if media_format not in {"original", "zip", "mp3"}:
+        return jsonify({"success": False, "message": "Choose original media, ZIP, or MP3."}), 400
+    work_dir = DOWNLOAD_DIR / uuid.uuid4().hex
     try:
-        media_format = str(data.get("format", "mp4")).lower()
-        if media_format not in {"mp4", "mp3"}:
-            return jsonify({"success": False, "message": "Choose MP4 or MP3 format."}), 400
-
         cleanup_orphaned_files()
-        job_id = uuid.uuid4().hex
-        output_template = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
-
-        with extraction_slot():
-            with YoutubeDL(ydl_options(output_template, media_format)) as ydl:
-                info = ydl.extract_info(media_url.strip(), download=True)
-                filename = downloaded_file_path(ydl, info, media_format)
-
-        media_label = "audio" if media_format == "mp3" else "video"
-        download_name = f"{safe_owner_name(info)}_{media_label}_from_instasave_goutham{filename.suffix}"
-
+        if media_format == "mp3":
+            work_dir.mkdir(parents=True, exist_ok=True)
+            output_template = str(work_dir / "%(title).80s.%(ext)s")
+            with extraction_slot():
+                with YoutubeDL(ydl_options(output_template, "mp3")) as ydl:
+                    info = ydl.extract_info(media_url.strip(), download=True)
+                    filename = downloaded_file_path(ydl, info, "mp3")
+            download_name = "instagram_audio.mp3"
+        else:
+            with extraction_slot():
+                files = extract_instagram_gallery(media_url.strip(), work_dir)
+            if media_format == "zip" or len(files) > 1:
+                archive = DOWNLOAD_DIR / (work_dir.name + ".zip")
+                with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+                    for path in files:
+                        bundle.write(path, arcname=path.name)
+                filename = archive
+                download_name = "instagram_media.zip"
+            else:
+                filename = files[0]
+                download_name = "instagram_media" + filename.suffix.lower()
         @after_this_request
         def cleanup(response):
-            response.call_on_close(lambda: filename.unlink(missing_ok=True))
+            response.call_on_close(lambda: (shutil.rmtree(work_dir, ignore_errors=True), filename.unlink(missing_ok=True) if filename.suffix.lower() == ".zip" else None))
             return response
-
-        return send_file(
-            filename,
-            as_attachment=True,
-            download_name=download_name,
-            mimetype=mimetypes.guess_type(str(filename))[0] or "application/octet-stream"
-        )
-
-    except RuntimeError as error:
-        if filename and filename.exists():
-            filename.unlink(missing_ok=True)
-        return jsonify({"success": False, "message": str(error)}), 503
+        return send_file(filename, as_attachment=True, download_name=download_name, mimetype=mimetypes.guess_type(str(filename))[0] or "application/octet-stream")
     except Exception as error:
         app.logger.exception("Instagram media download failed: %s", error)
-        if filename and filename.exists():
-            filename.unlink(missing_ok=True)
-        error_text = str(error).lower()
-        if "there is no video in this post" in error_text:
-            message = "This Instagram post does not contain a video. InstaSave can download video Reels, video posts, and supported video stories only."
-        else:
-            message = "Unable to download this Instagram media. It may be expired, unavailable, or require login."
-        return jsonify({"success": False, "message": message}), 500
+        shutil.rmtree(work_dir, ignore_errors=True)
+        return jsonify({"success": False, "message": "Unable to download this public Instagram media. It may be expired, unavailable, or require login."}), 500
 
 
 @app.errorhandler(413)
