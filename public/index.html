@@ -1,0 +1,290 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#101014">
+  <title>InstaSave - Instagram Media Downloader</title>
+  <style>
+    :root {
+      --bg: #f7f7fb;
+      --surface: #ffffff;
+      --text: #191923;
+      --muted: #777786;
+      --accent: #7655ee;
+      --border: #e8e7ef;
+    }
+
+    body.dark {
+      --bg: #101014;
+      --surface: #1b1b23;
+      --text: #f5f4fa;
+      --muted: #aaa9b8;
+      --border: #30303b;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      transition: .25s;
+    }
+
+    header {
+      height: 76px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8%;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .logo { font-size: 25px; font-weight: 800; }
+    .logo span { color: var(--accent); }
+
+    button { cursor: pointer; font: inherit; }
+
+    .theme {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 14px;
+    }
+
+    main {
+      max-width: 850px;
+      margin: 90px auto;
+      padding: 20px;
+      text-align: center;
+    }
+
+    .tag {
+      display: inline-block;
+      background: #7655ee18;
+      color: var(--accent);
+      padding: 9px 15px;
+      border-radius: 30px;
+      font-size: 13px;
+      font-weight: bold;
+      margin-bottom: 25px;
+    }
+
+    h1 {
+      font-size: clamp(36px, 7vw, 58px);
+      line-height: 1.12;
+      margin-bottom: 20px;
+      letter-spacing: -2px;
+    }
+
+    h1 span { color: var(--accent); }
+
+    .subtitle {
+      color: var(--muted);
+      line-height: 1.7;
+      max-width: 600px;
+      margin: 0 auto 35px;
+      font-size: 16px;
+    }
+
+    .download-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 12px;
+      border-radius: 18px;
+      display: flex;
+      gap: 10px;
+      max-width: 690px;
+      margin: auto;
+      box-shadow: 0 12px 40px #0000000a;
+    }
+
+    input {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--text);
+      padding: 15px;
+      font-size: 15px;
+    }
+
+    .download {
+      border: none;
+      background: var(--accent);
+      color: white;
+      padding: 0 25px;
+      border-radius: 12px;
+      font-weight: bold;
+    }
+
+    .message {
+      min-height: 28px;
+      margin-top: 18px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .features {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+      margin-top: 75px;
+      text-align: left;
+    }
+
+    .feature {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+    }
+
+    .feature .emoji { font-size: 27px; }
+    .feature h3 { margin: 15px 0 9px; font-size: 17px; }
+    .feature p { color: var(--muted); font-size: 14px; line-height: 1.6; }
+
+    footer {
+      text-align: center;
+      padding: 30px 15px;
+      color: var(--muted);
+      font-size: 13px;
+      border-top: 1px solid var(--border);
+    }
+
+    @media(max-width: 650px) {
+      header { padding: 0 5%; }
+      main { margin: 55px auto; }
+      .download-box { flex-direction: column; }
+      .download { padding: 16px; }
+      .features { grid-template-columns: 1fr; margin-top: 45px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="logo">Insta<span>Save.</span></div>
+    <button class="theme" id="themeBtn">🌙 Dark mode</button>
+  </header>
+
+  <main>
+    <div class="tag">✦ SIMPLE · FAST · FREE</div>
+
+    <h1>Save your favorite<br><span>Instagram media.</span></h1>
+
+    <p class="subtitle">
+      A simple place to access and save Instagram media you're authorized
+      to download. Paste a supported link to get started.
+    </p>
+
+    <form class="download-box" id="downloadForm">
+      <input
+        type="url"
+        id="mediaUrl"
+        placeholder="Paste Instagram link here..."
+        aria-label="Instagram media URL"
+        required
+      >
+      <button class="download" type="submit">Get Media →</button>
+    </form>
+	
+    <p class="message" id="message">
+      Supports eligible public media and authorized content.
+    </p>
+
+    <section class="features">
+      <article class="feature">
+        <div class="emoji">🎬</div>
+        <h3>Reels & Videos</h3>
+        <p>Designed for supported Instagram video content.</p>
+      </article>
+
+      <article class="feature">
+        <div class="emoji">🖼️</div>
+        <h3>Photos & Carousels</h3>
+        <p>A clean interface for supported images and multiple media items.</p>
+      </article>
+
+      <article class="feature">
+        <div class="emoji">⚡</div>
+        <h3>Simple Experience</h3>
+        <p>Easy to use, mobile-friendly and free to access.</p>
+      </article>
+    </section>
+  </main>
+
+  <footer>
+    InstaSave © 2026 · Use only content you have permission to access.
+    Not affiliated with Instagram or Meta.
+  </footer>
+
+  <script>
+    const themeBtn = document.getElementById("themeBtn");
+    const form = document.getElementById("downloadForm");
+    const message = document.getElementById("message");
+
+    themeBtn.addEventListener("click", () => {
+      document.body.classList.toggle("dark");
+      themeBtn.textContent = document.body.classList.contains("dark")
+        ? "☀️ Light mode"
+        : "🌙 Dark mode";
+    });
+
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+
+  const url = document.getElementById("mediaUrl").value.trim();
+
+  if (!/^https?:\/\/(www\.)?instagram\.com\/(p|reel|reels|tv)\//i.test(url)) {
+    message.textContent = "Please enter a valid Instagram link.";
+    return;
+  }
+
+  message.textContent = "Downloading your media... Please wait.";
+
+  try {
+    const response = await fetch("http://127.0.0.1:5000/api/download", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ url })
+    });
+
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(result.message || "Download failed.");
+    }
+
+    const blob = await response.blob();
+    const downloadUrl = URL.createObjectURL(blob);
+
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = "instasave-media.mp4";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    URL.revokeObjectURL(downloadUrl);
+
+    message.textContent = "Your download has started successfully!";
+
+  } catch (error) {
+    message.textContent = error.message || "Unable to download. Please try again.";
+  }
+});
+
+
+
+
+  </script>
+</body>
+</html>
