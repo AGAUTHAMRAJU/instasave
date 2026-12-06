@@ -111,15 +111,16 @@ $("instagramForm").addEventListener("submit",async e=>{
   if(!/^https:\/\/(www\.)?instagram\.com\/(?:(?:reel|reels|p)\/[^/?#]+|stories\/[^/?#]+\/[^/?#]+)\/?(?:[?#].*)?$/i.test(url)){status.textContent="Enter a valid public Instagram media link.";return;}
   currentUrl=url;preview.style.display="none";const previewButton=$("previewBtn");previewButton.disabled=true;previewButton.setAttribute("aria-busy","true");previewButton.innerHTML='<span class="loading-content"><span class="spinner" aria-hidden="true"></span>Fetching media…</span>';status.textContent="Connecting to Instagram and fetching your photos/videos. This can take a little while—please keep this page open.";
   await new Promise(resolve=>requestAnimationFrame(resolve));
+  const controller=new AbortController(),requestTimer=setTimeout(()=>controller.abort(),90000);
   try{
-    const r=await fetch("/api/inspect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url})});
+    const r=await fetch("/api/inspect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url}),signal:controller.signal});
     const data=await r.json();if(!r.ok){const retryAfter=Number(r.headers.get("Retry-After"))||Number((data.message||"").match(/(\\d+)\\s*seconds?/i)?.[1])||0;const error=new Error(data.message||"Unable to load this media.");error.status=r.status;if(r.status===429)error.retryAfter=retryAfter||180;throw error;}
     currentItems=data.items||[];if(!currentItems.length)throw Error("No downloadable media was found.");
     $("reelTitle").textContent="Instagram media";$("reelOwner").textContent=currentItems.length+" item(s) found";
     preview.style.display="block";showMedia(0);
     status.textContent="Preview ready. Photos and videos are supported.";
   }catch(err){if(err.retryAfter)startInstagramCooldown(err.retryAfter);else status.textContent=explainError(err.status,err.message,"preview");}
-  finally{previewButton.disabled=false;previewButton.removeAttribute("aria-busy");previewButton.textContent="Preview media";}
+  finally{clearTimeout(requestTimer);previewButton.disabled=false;previewButton.removeAttribute("aria-busy");previewButton.textContent="Preview media";}
 });
 function explainError(statusCode,message,action){
   if(!statusCode)return "Could not connect to InstaSave. Check your connection and try again.";
@@ -128,6 +129,7 @@ function explainError(statusCode,message,action){
   if(statusCode===403)return "The request was blocked by the service gateway. Please refresh the page and try again.";
   if(statusCode===404)return "This preview has expired. Paste the Instagram link and preview it again.";
   if(statusCode===413)return "The request was too large. Paste only the Instagram media link.";
+  if(statusCode===503)return "InstaSave is busy right now. Please wait about 10 seconds, then try again.";
   if(statusCode>=500)return "InstaSave is having a server-side issue. Please wait a moment and try again.";
   return message||("Unable to "+action+" this media. Please check the link and try again.");
 }
@@ -151,14 +153,15 @@ async function download(format){
   $("downloadProgress").style.display="block";$("progressFill").classList.add("indeterminate");$("progressFill").style.width="35%";$("progressMessage").textContent="Preparing your file on the server…";$("progressPercent").textContent="";
   status.textContent="Preparing your "+format.toUpperCase()+" download. Please wait—keep this page open.";
   await new Promise(resolve=>requestAnimationFrame(resolve));
+  const controller=new AbortController(),requestTimer=setTimeout(()=>controller.abort(),5*60*1000);
   try{
-    const r=await fetch("/api/download",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:currentUrl,format:format==="mp4"?"original":format})});
+    const r=await fetch("/api/download",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:currentUrl,format:format==="mp4"?"original":format}),signal:controller.signal});
     if(!r.ok){let d={};try{d=await r.json();}catch{}const error=new Error(d.message||"Download failed.");error.status=r.status;throw error;}
     const blob=await readDownloadBlob(r),objectUrl=URL.createObjectURL(blob),disposition=r.headers.get("Content-Disposition")||"",match=disposition.match(/filename="?([^";]+)"?/i),a=document.createElement("a");
     a.href=objectUrl;a.download=match?match[1]:"instasave."+format;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(objectUrl),1500);
     $("progressFill").classList.remove("indeterminate");$("progressFill").style.width="100%";$("progressMessage").textContent="Download ready";$("progressPercent").textContent="100%";status.textContent=format.toUpperCase()+" download started.";
-  }catch(err){$("downloadProgress").style.display="none";status.textContent=explainError(err.status,err.message,"download");}
-  finally{btn.disabled=false;btn.removeAttribute("aria-busy");btn.textContent=originalLabel;}
+  }catch(err){$("downloadProgress").style.display="none";status.textContent=err.name==="AbortError"?"Download timed out. Please check your connection and try again.":explainError(err.status,err.message,"download");}
+  finally{clearTimeout(requestTimer);btn.disabled=false;btn.removeAttribute("aria-busy");btn.textContent=originalLabel;}
 }
 $("mp3Btn").addEventListener("click",()=>download("mp3"));$("mp4Btn").addEventListener("click",()=>download(currentItems.length>1?"zip":"original"));
 function youtubeId(value){try{const u=new URL(value);let id="";if(u.hostname==="youtu.be")id=u.pathname.slice(1);else if(["youtube.com","www.youtube.com","m.youtube.com"].includes(u.hostname)){if(u.pathname==="/watch")id=u.searchParams.get("v")||"";else if(u.pathname.startsWith("/shorts/")||u.pathname.startsWith("/embed/"))id=u.pathname.split("/")[2]||"";}return /^[A-Za-z0-9_-]{11}$/.test(id)?id:"";}catch{return "";}}
