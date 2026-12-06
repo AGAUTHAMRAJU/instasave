@@ -5,3 +5,4 @@ gunicorn
 Flask-Limiter
 requests
 imageio-ffmpeg
+gallery-dl
