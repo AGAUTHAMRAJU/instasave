@@ -50,10 +50,11 @@ PREVIEW_TTL_SECONDS = 15 * 60
 # Limit expensive yt-dlp/FFmpeg jobs so a burst cannot exhaust the free instance.
 JOB_SLOTS = threading.BoundedSemaphore(value=2)
 
-# Instagram may temporarily throttle the Render instance IP. Avoid hammering
-# all extractors after a confirmed 429; pause new extraction attempts briefly.
-INSTAGRAM_COOLDOWN_SECONDS = 180
+# Instagram may throttle anonymous automated requests. Escalate the pause
+# after consecutive 429s instead of retrying at the same short interval.
+INSTAGRAM_COOLDOWN_STEPS = (180, 360, 720, 1440, 3600)
 _instagram_cooldown_until = 0.0
+_instagram_429_streak = 0
 _instagram_cooldown_lock = threading.Lock()
 
 
@@ -67,9 +68,23 @@ def instagram_cooldown_remaining():
 
 
 def activate_instagram_cooldown():
-    global _instagram_cooldown_until
+    global _instagram_cooldown_until, _instagram_429_streak
     with _instagram_cooldown_lock:
-        _instagram_cooldown_until = time.monotonic() + INSTAGRAM_COOLDOWN_SECONDS
+        seconds = INSTAGRAM_COOLDOWN_STEPS[min(_instagram_429_streak, len(INSTAGRAM_COOLDOWN_STEPS) - 1)]
+        _instagram_429_streak += 1
+        _instagram_cooldown_until = time.monotonic() + seconds
+        return seconds
+
+
+def reset_instagram_cooldown():
+    global _instagram_cooldown_until, _instagram_429_streak
+    with _instagram_cooldown_lock:
+        _instagram_cooldown_until = 0.0
+        _instagram_429_streak = 0
+
+
+def is_instagram_rate_limit_error(error):
+    return bool(re.search(r"(?:HTTP Error|HTTP)\\s*429|Too Many Requests", str(error), re.IGNORECASE))
 
 
 @contextmanager
@@ -247,12 +262,13 @@ def extract_instagram_gallery(media_url, target_dir):
         try:
             files = extractor(media_url, target_dir)
             if files:
+                reset_instagram_cooldown()
                 return files
         except Exception as error:
             detail = str(error)
             errors.append(f"{extractor.__name__}: {detail[:350]}")
             app.logger.warning("Instagram extractor %s failed: %s", extractor.__name__, error)
-            if re.search(r"(?:HTTP Error|HTTP)\s*429|Too Many Requests", detail, re.IGNORECASE):
+            if is_instagram_rate_limit_error(r"(?:HTTP Error|HTTP)\s*429|Too Many Requests"(detail):
                 activate_instagram_cooldown()
                 raise InstagramRateLimitError(
                     "Instagram returned HTTP 429. The server has paused further attempts to avoid repeated requests."
@@ -463,6 +479,13 @@ def download():
         response.headers["Retry-After"] = str(remaining)
         return response, 429
     except Exception as error:
+        if is_instagram_rate_limit_error(error):
+            seconds = activate_instagram_cooldown()
+            app.logger.warning("Instagram MP3 download rate-limited; cooldown increased to %s seconds", seconds)
+            shutil.rmtree(work_dir, ignore_errors=True)
+            response = jsonify({"success": False, "message": f"Instagram is temporarily limiting requests from the server. Please wait about {seconds} seconds and try again."})
+            response.headers["Retry-After"] = str(seconds)
+            return response, 429
         app.logger.exception("Instagram media download failed: %s", error)
         shutil.rmtree(work_dir, ignore_errors=True)
         return jsonify({"success": False, "message": "Unable to download this public Instagram media. It may be expired, unavailable, or require login."}), 500
