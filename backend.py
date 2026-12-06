@@ -286,22 +286,19 @@ def download():
 
     filename = None
     try:
+        media_format = str(data.get("format", "mp4")).lower()
+        if media_format not in {"mp4", "mp3"}:
+            return jsonify({"success": False, "message": "Choose MP4 or MP3 format."}), 400
+
         cleanup_orphaned_files()
         job_id = uuid.uuid4().hex
         output_template = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
-
-        with extraction_slot():
-            with YoutubeDL(ydl_options(output_template)) as ydl:
-                media_format = str(data.get("format", "mp4")).lower()
-            if media_format not in {"mp4", "mp3"}:
-                return jsonify({"success": False, "message": "Choose MP4 or MP3 format."}), 400
 
         with extraction_slot():
             with YoutubeDL(ydl_options(output_template, media_format)) as ydl:
                 info = ydl.extract_info(media_url.strip(), download=True)
                 filename = downloaded_file_path(ydl, info, media_format)
 
-        media_label = "audio" if media_format == "mp3" else "video"
         download_name = f"{safe_owner_name(info)}_{media_label}_from_instasave_goutham{filename.suffix}"
 
         @after_this_request
