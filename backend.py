@@ -60,7 +60,7 @@ def extraction_slot():
         JOB_SLOTS.release()
 
 
-def valid_reel_url(media_url):
+def valid_instagram_media_url(media_url):
     if not isinstance(media_url, str) or len(media_url) > 2048:
         return False
 
@@ -72,7 +72,7 @@ def valid_reel_url(media_url):
             and parsed.port in (None, 443)
             and parsed.username is None
             and parsed.password is None
-            and re.fullmatch(r"/(reel|reels)/[^/]+/?", parsed.path) is not None
+            and re.fullmatch(r"/(?:reel|reels|p)/[^/]+/?|/stories/[^/]+/[^/]+/?", parsed.path) is not None
         )
     except ValueError:
         return False
@@ -210,10 +210,10 @@ def inspect_reel():
     data = request.get_json(silent=True) or {}
     media_url = data.get("url", "")
 
-    if not valid_reel_url(media_url):
+    if not valid_instagram_media_url(media_url):
         return jsonify({
             "success": False,
-            "message": "Please enter a valid HTTPS Instagram Reel link."
+            "message": "Please enter a valid public Instagram Reel, post, or story link."
         }), 400
 
     preview_path = None
@@ -247,12 +247,12 @@ def inspect_reel():
             preview_path.unlink(missing_ok=True)
         return jsonify({"success": False, "message": str(error)}), 503
     except Exception as error:
-        app.logger.exception("Reel preview preparation failed: %s", error)
+        app.logger.exception("Instagram media preview preparation failed: %s", error)
         if preview_path and preview_path.exists():
             preview_path.unlink(missing_ok=True)
         return jsonify({
             "success": False,
-            "message": "Unable to prepare this Reel preview with audio. Please try another public Reel."
+            "message": "Unable to prepare this public Instagram media with audio. It may be expired, unavailable, or require login."
         }), 400
 
 
@@ -265,7 +265,7 @@ def preview_reel(preview_id):
     if not item or not item["path"].exists():
         return jsonify({
             "success": False,
-            "message": "Preview expired. Please load the Reel again."
+            "message": "Preview expired. Please load the Instagram media again."
         }), 404
 
     content_type = mimetypes.guess_type(str(item["path"]))[0] or "video/mp4"
@@ -286,7 +286,7 @@ def download():
     data = request.get_json(silent=True) or {}
     media_url = data.get("url", "")
 
-    if not valid_reel_url(media_url):
+    if not valid_instagram_media_url(media_url):
         return jsonify({
             "success": False,
             "message": "Please enter a valid HTTPS Instagram Reel link."
@@ -327,12 +327,12 @@ def download():
             filename.unlink(missing_ok=True)
         return jsonify({"success": False, "message": str(error)}), 503
     except Exception as error:
-        app.logger.exception("Reel download failed: %s", error)
+        app.logger.exception("Instagram media download failed: %s", error)
         if filename and filename.exists():
             filename.unlink(missing_ok=True)
         return jsonify({
             "success": False,
-            "message": "Unable to download this Reel. Please try another public link."
+            "message": "Unable to download this Instagram media. It may be expired, unavailable, or require login."
         }), 500
 
 
