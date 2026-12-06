@@ -5,8 +5,16 @@ from yt_dlp import YoutubeDL
 from pathlib import Path
 from urllib.parse import urlparse
 import uuid
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 
 app = Flask(__name__)
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    default_limits=[],
+    storage_uri="memory://"
+)
 
 FRONTEND_URL = "https://instasave.instasave-goutham.workers.dev"
 
@@ -27,6 +35,7 @@ def health():
 
 
 @app.post("/api/download")
+@limiter.limit("5 per minute")
 def download():
     data = request.get_json(silent=True) or {}
     media_url = data.get("url", "")
@@ -99,6 +108,15 @@ def download():
             "success": False,
             "message": "Unable to download this Reel. Please try another public link."
         }), 500
+
+@app.errorhandler(429)
+def rate_limit_error(error):
+    return jsonify({
+        "success": False,
+        "message": "Too many download requests. Please wait a minute and try again."
+    }), 429
+
+
 
 
 if __name__ == "__main__":
