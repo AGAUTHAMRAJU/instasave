@@ -299,6 +299,7 @@ def download():
                 info = ydl.extract_info(media_url.strip(), download=True)
                 filename = downloaded_file_path(ydl, info, media_format)
 
+        media_label = "audio" if media_format == "mp3" else "video"
         download_name = f"{safe_owner_name(info)}_{media_label}_from_instasave_goutham{filename.suffix}"
 
         @after_this_request
