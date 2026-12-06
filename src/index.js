@@ -1,72 +1,54 @@
+const BACKEND_ORIGIN = "https://instasave-backend-8a6v.onrender.com";
+const FRONTEND_ORIGIN = "https://instasave.instasave-goutham.workers.dev";
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // API health check
-    if (url.pathname === "/api/health") {
-      return Response.json({
-        success: true,
-        message: "InstaSave API is running!"
+    if (url.pathname.startsWith("/api/")) {
+      // Never expose the Render API directly to browsers. The secret exists only
+      // in Cloudflare Worker secrets and is added server-side to gateway requests.
+      if (!env.GATEWAY_SECRET) {
+        return Response.json(
+          { success: false, message: "API gateway is not configured." },
+          { status: 503 }
+        );
+      }
+
+      const origin = request.headers.get("Origin");
+      if (origin && origin !== FRONTEND_ORIGIN) {
+        return Response.json(
+          { success: false, message: "Request origin is not allowed." },
+          { status: 403 }
+        );
+      }
+
+      const upstreamUrl = new URL(url.pathname + url.search, BACKEND_ORIGIN);
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      headers.set("X-InstaSave-Gateway", env.GATEWAY_SECRET);
+
+      const upstreamRequest = new Request(upstreamUrl, {
+        method: request.method,
+        headers,
+        body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+        redirect: "manual"
+      });
+
+      const upstreamResponse = await fetch(upstreamRequest);
+      const responseHeaders = new Headers(upstreamResponse.headers);
+      responseHeaders.delete("access-control-allow-origin");
+      responseHeaders.set("Cache-Control", "no-store");
+      responseHeaders.set("X-Content-Type-Options", "nosniff");
+      responseHeaders.set("Referrer-Policy", "no-referrer");
+      responseHeaders.set("X-Frame-Options", "DENY");
+      return new Response(upstreamResponse.body, {
+        status: upstreamResponse.status,
+        statusText: upstreamResponse.statusText,
+        headers: responseHeaders
       });
     }
 
-    // Instagram URL validation
-    if (url.pathname === "/api/inspect" && request.method === "POST") {
-      try {
-        const body = await request.json();
-        const mediaUrl = body.url;
-
-        if (typeof mediaUrl !== "string") {
-          return Response.json(
-            { success: false, message: "Please provide a valid URL." },
-            { status: 400 }
-          );
-        }
-
-        let parsedUrl;
-
-        try {
-          parsedUrl = new URL(mediaUrl);
-        } catch {
-          return Response.json(
-            { success: false, message: "Invalid URL." },
-            { status: 400 }
-          );
-        }
-
-        const allowedHosts = [
-          "instagram.com",
-          "www.instagram.com"
-        ];
-
-        if (
-          !["https:", "http:"].includes(parsedUrl.protocol) ||
-          !allowedHosts.includes(parsedUrl.hostname) ||
-          !/^\/(p|reel|reels|tv)\//.test(parsedUrl.pathname)
-        ) {
-          return Response.json(
-            { success: false, message: "Unsupported Instagram link." },
-            { status: 400 }
-          );
-        }
-
-        return Response.json({
-          success: true,
-          message: "Instagram link accepted.",
-          status: "processing_not_available",
-          note: "Media extraction is not connected yet. Only authorized media access will be supported."
-        });
-
-      } catch {
-        return Response.json(
-          { success: false, message: "Unable to process the request." },
-          { status: 400 }
-        );
-      }
-    }
-
-    // All other requests go to static assets
     return env.ASSETS.fetch(request);
   }
 };
