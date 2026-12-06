@@ -250,10 +250,12 @@ def inspect_reel():
         app.logger.exception("Instagram media preview preparation failed: %s", error)
         if preview_path and preview_path.exists():
             preview_path.unlink(missing_ok=True)
-        return jsonify({
-            "success": False,
-            "message": "Unable to prepare this public Instagram media with audio. It may be expired, unavailable, or require login."
-        }), 400
+        error_text = str(error).lower()
+        if "there is no video in this post" in error_text:
+            message = "This Instagram post does not contain a video. InstaSave can process video Reels, video posts, and supported video stories only."
+        else:
+            message = "Unable to prepare this public Instagram media. It may be expired, unavailable, or require login."
+        return jsonify({"success": False, "message": message}), 400
 
 
 @app.get("/api/preview/<preview_id>")
@@ -330,10 +332,12 @@ def download():
         app.logger.exception("Instagram media download failed: %s", error)
         if filename and filename.exists():
             filename.unlink(missing_ok=True)
-        return jsonify({
-            "success": False,
-            "message": "Unable to download this Instagram media. It may be expired, unavailable, or require login."
-        }), 500
+        error_text = str(error).lower()
+        if "there is no video in this post" in error_text:
+            message = "This Instagram post does not contain a video. InstaSave can download video Reels, video posts, and supported video stories only."
+        else:
+            message = "Unable to download this Instagram media. It may be expired, unavailable, or require login."
+        return jsonify({"success": False, "message": message}), 500
 
 
 @app.errorhandler(413)
