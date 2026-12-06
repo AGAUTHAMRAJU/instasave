@@ -62,6 +62,12 @@ class InstagramRateLimitError(RuntimeError):
     pass
 
 
+class ServiceBusyError(RuntimeError):
+    """Raised when all extraction slots are occupied."""
+
+    pass
+
+
 def instagram_cooldown_remaining():
     with _instagram_cooldown_lock:
         return max(0, int(_instagram_cooldown_until - time.monotonic()))
@@ -84,14 +90,14 @@ def reset_instagram_cooldown():
 
 
 def is_instagram_rate_limit_error(error):
-    return bool(re.search(r"(?:HTTP Error|HTTP)\\s*429|Too Many Requests", str(error), re.IGNORECASE))
+    return bool(re.search(r"(?:HTTP Error|HTTP)\s*429|Too Many Requests", str(error), re.IGNORECASE))
 
 
 @contextmanager
 def extraction_slot():
     acquired = JOB_SLOTS.acquire(blocking=False)
     if not acquired:
-        raise RuntimeError("InstaSave is busy processing other requests. Please try again shortly.")
+        raise ServiceBusyError("InstaSave is busy processing other requests. Please try again shortly.")
     try:
         yield
     finally:
@@ -399,6 +405,10 @@ def inspect_reel():
             items.append({"kind": kind, "url": FRONTEND_URL + "/api/preview/" + preview_id + "/" + str(index), "name": path.name})
         preview_cache[preview_id] = {"paths": files, "created": time.time()}
         return jsonify({"success": True, "title": "Instagram media", "owner": "public Instagram", "items": items, "count": len(items), "has_video": any(item["kind"] == "video" for item in items)})
+    except ServiceBusyError as error:
+        response = jsonify({"success": False, "message": str(error)})
+        response.headers["Retry-After"] = "10"
+        return response, 503
     except InstagramRateLimitError as error:
         app.logger.warning("Instagram preview paused due to rate limiting: %s", error)
         if preview_dir and preview_dir.exists():
@@ -471,6 +481,11 @@ def download():
             response.call_on_close(lambda: (shutil.rmtree(work_dir, ignore_errors=True), filename.unlink(missing_ok=True) if filename.suffix.lower() == ".zip" else None))
             return response
         return send_file(filename, as_attachment=True, download_name=download_name, mimetype=mimetypes.guess_type(str(filename))[0] or "application/octet-stream")
+    except ServiceBusyError as error:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        response = jsonify({"success": False, "message": str(error)})
+        response.headers["Retry-After"] = "10"
+        return response, 503
     except InstagramRateLimitError as error:
         app.logger.warning("Instagram download paused due to rate limiting: %s", error)
         shutil.rmtree(work_dir, ignore_errors=True)
