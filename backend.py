@@ -50,6 +50,27 @@ PREVIEW_TTL_SECONDS = 15 * 60
 # Limit expensive yt-dlp/FFmpeg jobs so a burst cannot exhaust the free instance.
 JOB_SLOTS = threading.BoundedSemaphore(value=2)
 
+# Instagram may temporarily throttle the Render instance IP. Avoid hammering
+# all extractors after a confirmed 429; pause new extraction attempts briefly.
+INSTAGRAM_COOLDOWN_SECONDS = 180
+_instagram_cooldown_until = 0.0
+_instagram_cooldown_lock = threading.Lock()
+
+
+class InstagramRateLimitError(RuntimeError):
+    pass
+
+
+def instagram_cooldown_remaining():
+    with _instagram_cooldown_lock:
+        return max(0, int(_instagram_cooldown_until - time.monotonic()))
+
+
+def activate_instagram_cooldown():
+    global _instagram_cooldown_until
+    with _instagram_cooldown_lock:
+        _instagram_cooldown_until = time.monotonic() + INSTAGRAM_COOLDOWN_SECONDS
+
 
 @contextmanager
 def extraction_slot():
@@ -195,8 +216,14 @@ def extract_instagram_gallery(media_url, target_dir):
     """
     Use the video-focused extractor for Reels and gallery-dl for posts.
     Each engine has a strict timeout; a stalled Instagram request must not
-    leave the browser waiting for 150 seconds.
+    leave the browser waiting for 150 seconds. Stop immediately on HTTP 429:
+    other extractors share the same outbound IP and are unlikely to succeed.
     """
+    remaining = instagram_cooldown_remaining()
+    if remaining:
+        raise InstagramRateLimitError(
+            f"Instagram temporarily rate-limited this server. Try again in about {remaining} seconds."
+        )
     target_dir.mkdir(parents=True, exist_ok=True)
     path = urlparse(media_url).path.lower()
     is_reel = path.startswith(("/reel/", "/reels/"))
@@ -222,8 +249,14 @@ def extract_instagram_gallery(media_url, target_dir):
             if files:
                 return files
         except Exception as error:
-            errors.append(f"{extractor.__name__}: {str(error)[:350]}")
+            detail = str(error)
+            errors.append(f"{extractor.__name__}: {detail[:350]}")
             app.logger.warning("Instagram extractor %s failed: %s", extractor.__name__, error)
+            if re.search(r"(?:HTTP Error|HTTP)\\s*429|Too Many Requests", detail, re.IGNORECASE):
+                activate_instagram_cooldown()
+                raise InstagramRateLimitError(
+                    "Instagram returned HTTP 429. The server has paused further attempts to avoid repeated requests."
+                ) from error
 
     raise RuntimeError("All Instagram extractors failed. " + " | ".join(errors))
 
@@ -333,6 +366,11 @@ def inspect_reel():
         return jsonify({"success": False, "message": "Please enter a valid public Instagram media link."}), 400
     preview_dir = None
     try:
+        remaining = instagram_cooldown_remaining()
+        if remaining:
+            response = jsonify({"success": False, "message": f"Instagram is temporarily rate-limiting requests. Please wait about {remaining} seconds before trying again."})
+            response.headers["Retry-After"] = str(remaining)
+            return response, 429
         cleanup_expired_previews()
         cleanup_orphaned_files()
         preview_id = uuid.uuid4().hex
@@ -345,6 +383,14 @@ def inspect_reel():
             items.append({"kind": kind, "url": FRONTEND_URL + "/api/preview/" + preview_id + "/" + str(index), "name": path.name})
         preview_cache[preview_id] = {"paths": files, "created": time.time()}
         return jsonify({"success": True, "title": "Instagram media", "owner": "public Instagram", "items": items, "count": len(items), "has_video": any(item["kind"] == "video" for item in items)})
+    except InstagramRateLimitError as error:
+        app.logger.warning("Instagram preview paused due to rate limiting: %s", error)
+        if preview_dir and preview_dir.exists():
+            shutil.rmtree(preview_dir, ignore_errors=True)
+        remaining = max(instagram_cooldown_remaining(), 1)
+        response = jsonify({"success": False, "message": f"Instagram is temporarily limiting requests from the server. Please wait about {remaining} seconds and try again."})
+        response.headers["Retry-After"] = str(remaining)
+        return response, 429
     except Exception as error:
         app.logger.exception("Instagram media preview preparation failed: %s", error)
         if preview_dir and preview_dir.exists():
@@ -377,6 +423,11 @@ def download():
         return jsonify({"success": False, "message": "Choose original media, ZIP, or MP3."}), 400
     work_dir = DOWNLOAD_DIR / uuid.uuid4().hex
     try:
+        remaining = instagram_cooldown_remaining()
+        if remaining:
+            response = jsonify({"success": False, "message": f"Instagram is temporarily rate-limiting requests. Please wait about {remaining} seconds before trying again."})
+            response.headers["Retry-After"] = str(remaining)
+            return response, 429
         cleanup_orphaned_files()
         if media_format == "mp3":
             work_dir.mkdir(parents=True, exist_ok=True)
@@ -404,6 +455,13 @@ def download():
             response.call_on_close(lambda: (shutil.rmtree(work_dir, ignore_errors=True), filename.unlink(missing_ok=True) if filename.suffix.lower() == ".zip" else None))
             return response
         return send_file(filename, as_attachment=True, download_name=download_name, mimetype=mimetypes.guess_type(str(filename))[0] or "application/octet-stream")
+    except InstagramRateLimitError as error:
+        app.logger.warning("Instagram download paused due to rate limiting: %s", error)
+        shutil.rmtree(work_dir, ignore_errors=True)
+        remaining = max(instagram_cooldown_remaining(), 1)
+        response = jsonify({"success": False, "message": f"Instagram is temporarily limiting requests from the server. Please wait about {remaining} seconds and try again."})
+        response.headers["Retry-After"] = str(remaining)
+        return response, 429
     except Exception as error:
         app.logger.exception("Instagram media download failed: %s", error)
         shutil.rmtree(work_dir, ignore_errors=True)
