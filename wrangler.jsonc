@@ -1,7 +1,7 @@
 
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "instasave",
+  "name": "gminsta",
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
   "assets": {
