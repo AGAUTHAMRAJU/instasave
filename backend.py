@@ -84,6 +84,9 @@ def ydl_options(output_template=None, media_format="mp4"):
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 30,
+        # Instagram can omit separate Reel audio streams on IPv6 routes.
+        # Prefer IPv4 for consistent media manifest/CDN responses.
+        "source_address": "0.0.0.0",
         "max_filesize": 100 * 1024 * 1024,
         "ffmpeg_location": FFMPEG_PATH,
     }
