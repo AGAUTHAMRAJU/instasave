@@ -157,6 +157,11 @@ def add_security_headers(response):
 
 @app.before_request
 def require_gateway():
+    # Browser CORS preflight requests do not carry the gateway header.
+    # Flask-CORS validates the allowed origin and adds the preflight response headers.
+    if request.method == "OPTIONS":
+        return None
+
     # The Render service accepts API traffic only from the Cloudflare Worker gateway.
     # Set the same high-entropy GATEWAY_SECRET in Render and Cloudflare Worker secrets.
     if request.path.startswith("/api/"):
