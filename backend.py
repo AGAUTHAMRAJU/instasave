@@ -12,6 +12,8 @@ import os
 import hmac
 import mimetypes
 import re
+import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -38,7 +40,7 @@ DOWNLOAD_DIR = Path("downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
 
 # FFmpeg is bundled by imageio-ffmpeg; no system binary is required.
-FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
+FFMPEG_PATH = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
 
 preview_cache = {}
 PREVIEW_TTL_SECONDS = 15 * 60
@@ -96,7 +98,7 @@ def ydl_options(output_template=None, media_format="mp4"):
         })
     else:
         options.update({
-            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "format": "bestvideo+bestaudio/best",
             "merge_output_format": "mp4",
         })
     if output_template:
@@ -115,23 +117,26 @@ def safe_owner_name(info):
 
 
 def downloaded_file_path(ydl, info, media_format="mp4"):
+    """
+    Return the final post-processed file, never an individual video/audio stream.
+    yt-dlp's requested_downloads may contain separate silent video and audio files.
+    """
     extension = ".mp3" if media_format == "mp3" else ".mp4"
     candidates = []
-    for item in info.get("requested_downloads") or []:
-        if item.get("filepath"):
-            original = Path(item["filepath"])
-            candidates.extend([original.with_suffix(extension), original])
-    if info.get("_filename"):
-        original = Path(info["_filename"])
-        candidates.extend([original.with_suffix(extension), original])
+
+    # yt-dlp sets filepath to the final file after merging/post-processing.
+    if info.get("filepath"):
+        candidates.append(Path(info["filepath"]))
 
     prepared = Path(ydl.prepare_filename(info))
     candidates.extend([prepared.with_suffix(extension), prepared])
 
+    # Prefer only the requested final container; don't return a raw stream.
     for candidate in candidates:
-        if candidate.exists() and candidate.is_file():
+        if candidate.suffix.lower() == extension and candidate.exists() and candidate.is_file():
             return candidate
-    raise FileNotFoundError(f"The processed {media_format.upper()} file was not created.")
+
+    raise FileNotFoundError(f"The final {media_format.upper()} file was not created.")
 
 
 def cleanup_expired_previews():
