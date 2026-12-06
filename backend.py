@@ -268,7 +268,7 @@ def extract_instagram_gallery(media_url, target_dir):
             detail = str(error)
             errors.append(f"{extractor.__name__}: {detail[:350]}")
             app.logger.warning("Instagram extractor %s failed: %s", extractor.__name__, error)
-            if is_instagram_rate_limit_error(r"(?:HTTP Error|HTTP)\s*429|Too Many Requests"(detail):
+            if is_instagram_rate_limit_error(detail):
                 activate_instagram_cooldown()
                 raise InstagramRateLimitError(
                     "Instagram returned HTTP 429. The server has paused further attempts to avoid repeated requests."
