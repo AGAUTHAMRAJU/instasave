@@ -111,22 +111,89 @@ def ydl_options(output_template=None, media_format="mp4"):
 
 
 
-def extract_instagram_gallery(media_url, target_dir):
+def list_media_files(target_dir):
+    allowed = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".mov", ".m4v", ".webm"}
+    return sorted(
+        (
+            path for path in target_dir.rglob("*")
+            if path.is_file()
+            and path.suffix.lower() in allowed
+            and not path.name.endswith(".part")
+        ),
+        key=lambda path: str(path.relative_to(target_dir)).lower()
+    )
+
+
+def extract_with_ytdlp(media_url, target_dir):
+    target_dir.mkdir(parents=True, exist_ok=True)
+    output_template = str(target_dir / "%(autonumber)02d.%(ext)s")
+    options = ydl_options(output_template, "mp4")
+    options.update({
+        "noplaylist": True,
+        "socket_timeout": 15,
+        "retries": 1,
+        "extractor_retries": 1,
+        "fragment_retries": 1,
+        "ignoreerrors": False,
+    })
+    with YoutubeDL(options) as ydl:
+        ydl.extract_info(media_url, download=True)
+    files = list_media_files(target_dir)
+    if not files:
+        raise RuntimeError("yt-dlp did not return a downloadable media file.")
+    return files
+
+
+def extract_with_gallery_dl(media_url, target_dir):
     target_dir.mkdir(parents=True, exist_ok=True)
     command = [
         shutil.which("gallery-dl") or "gallery-dl",
-        "--no-input", "--quiet", "--directory", str(target_dir),
+        "--no-input", "--quiet", "--retries", "1",
+        "--http-timeout", "15",
+        "--directory", str(target_dir),
         "--filename", "{num:>02}.{extension}", media_url
     ]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=150)
-    files = sorted(
-        (path for path in target_dir.iterdir() if path.is_file() and not path.name.endswith(".part")),
-        key=lambda path: path.name
-    )
+    result = subprocess.run(command, capture_output=True, text=True, timeout=40)
+    files = list_media_files(target_dir)
     if result.returncode != 0 or not files:
-        detail = (result.stderr or result.stdout or "No media was returned").strip()
-        raise RuntimeError(detail[-1200:])
+        detail = (result.stderr or result.stdout or "gallery-dl returned no media").strip()
+        raise RuntimeError(detail[-800:])
     return files
+
+
+def extract_instagram_gallery(media_url, target_dir):
+    """
+    Use the video-focused extractor for Reels and gallery-dl for posts.
+    Each engine has a strict timeout; a stalled Instagram request must not
+    leave the browser waiting for 150 seconds.
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = urlparse(media_url).path.lower()
+    is_reel = path.startswith(("/reel/", "/reels/"))
+
+    attempts = (
+        (extract_with_ytdlp, extract_with_gallery_dl)
+        if is_reel
+        else (extract_with_gallery_dl, extract_with_ytdlp)
+    )
+    errors = []
+    for extractor in attempts:
+        # Keep each fallback isolated so a partial/failed first attempt cannot
+        # be mistaken for a complete preview or included in a ZIP.
+        for child in target_dir.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            elif child.is_file():
+                child.unlink(missing_ok=True)
+        try:
+            files = extractor(media_url, target_dir)
+            if files:
+                return files
+        except Exception as error:
+            errors.append(f"{extractor.__name__}: {str(error)[:350]}")
+            app.logger.warning("Instagram extractor %s failed: %s", extractor.__name__, error)
+
+    raise RuntimeError("All Instagram extractors failed. " + " | ".join(errors))
 
 
 def safe_owner_name(info):
