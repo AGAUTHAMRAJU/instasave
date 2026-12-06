@@ -126,6 +126,21 @@ def cleanup_expired_previews():
             except OSError:
                 app.logger.warning("Could not remove expired preview file: %s", value["path"])
 
+def cleanup_orphaned_files():
+    """Remove abandoned temporary media left behind by interrupted requests/restarts."""
+    cutoff = time.time() - 60 * 60
+    try:
+        for path in DOWNLOAD_DIR.iterdir():
+            if not path.is_file():
+                continue
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                app.logger.warning("Could not clean temporary media file: %s", path.name)
+    except OSError:
+        app.logger.exception("Temporary media cleanup failed")
+
 
 @app.after_request
 def add_security_headers(response):
@@ -161,6 +176,7 @@ def inspect_reel():
     preview_path = None
     try:
         cleanup_expired_previews()
+        cleanup_orphaned_files()
         preview_id = uuid.uuid4().hex
         output_template = str(DOWNLOAD_DIR / f"preview_{preview_id}.%(ext)s")
 
@@ -235,6 +251,7 @@ def download():
 
     filename = None
     try:
+        cleanup_orphaned_files()
         job_id = uuid.uuid4().hex
         output_template = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
 
