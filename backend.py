@@ -26,7 +26,7 @@ limiter = Limiter(
     storage_uri="memory://"
 )
 
-FRONTEND_URL = "https://instasave.instasave-goutham.workers.dev"
+FRONTEND_URL = "https://gminsta.instasave-goutham.workers.dev"
 GATEWAY_SECRET = os.environ.get("GATEWAY_SECRET", "")
 CORS(
     app,
