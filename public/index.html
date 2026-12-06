@@ -79,6 +79,22 @@ function showMedia(index){
 }
 $("previousMediaBtn").addEventListener("click",()=>showMedia(currentIndex-1));
 $("nextMediaBtn").addEventListener("click",()=>showMedia(currentIndex+1));
+function startInstagramCooldown(seconds){
+  let remaining=Math.max(1,Number(seconds)||180);
+  if(window.instagramCooldownTimer)clearInterval(window.instagramCooldownTimer);
+  const render=()=>{status.textContent="Instagram is temporarily limiting requests from the server. Please wait "+remaining+" second"+(remaining===1?"":"s")+" and try again.";};
+  render();
+  window.instagramCooldownTimer=setInterval(()=>{
+    remaining-=1;
+    if(remaining<=0){
+      clearInterval(window.instagramCooldownTimer);
+      window.instagramCooldownTimer=null;
+      status.textContent="Cooldown finished. You can try Preview again.";
+      return;
+    }
+    render();
+  },1000);
+}
 $("instagramForm").addEventListener("submit",async e=>{
   e.preventDefault();
   const url=$("mediaUrl").value.trim();
@@ -86,12 +102,12 @@ $("instagramForm").addEventListener("submit",async e=>{
   currentUrl=url;preview.style.display="none";const previewButton=$("previewBtn");previewButton.disabled=true;previewButton.setAttribute("aria-busy","true");previewButton.innerHTML='<span class="loading-content"><span class="spinner" aria-hidden="true"></span>Fetching media…</span>';status.textContent="Connecting to Instagram and fetching your photos/videos. This can take a little while—please keep this page open.";
   try{
     const r=await fetch("/api/inspect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url})});
-    const data=await r.json();if(!r.ok)throw Error(data.message||"Unable to load this media.");
+    const data=await r.json();if(!r.ok){const retryAfter=Number(r.headers.get("Retry-After"))||Number((data.message||"").match(/(\\d+)\\s*seconds?/i)?.[1])||0;const error=new Error(data.message||"Unable to load this media.");if(r.status===429)error.retryAfter=retryAfter||180;throw error;}
     currentItems=data.items||[];if(!currentItems.length)throw Error("No downloadable media was found.");
     $("reelTitle").textContent="Instagram media";$("reelOwner").textContent=currentItems.length+" item(s) found";
     preview.style.display="block";showMedia(0);
     status.textContent="Preview ready. Photos and videos are supported.";
-  }catch(err){status.textContent=err.message||"Preview failed. Try another public link.";}
+  }catch(err){if(err.retryAfter)startInstagramCooldown(err.retryAfter);else status.textContent=err.message||"Preview failed. Try another public link.";}
   finally{previewButton.disabled=false;previewButton.removeAttribute("aria-busy");previewButton.textContent="Preview media";}
 });
 async function download(format){if(!currentUrl)return;const btn=format==="mp3"?$("mp3Btn"):$("mp4Btn");const originalLabel=format==="mp3"?"Download MP3":(currentItems.length>1?"Download all (ZIP)":(currentItems[currentIndex]?.kind==="photo"?"Download photo":"Download video"));btn.disabled=true;btn.setAttribute("aria-busy","true");btn.innerHTML='<span class="loading-content"><span class="spinner" aria-hidden="true"></span>Preparing…</span>';status.textContent="Preparing your "+format.toUpperCase()+" download. Please wait—keep this page open.";try{const r=await fetch("/api/download",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:currentUrl,format:format==="mp4"?"original":format})});if(!r.ok){let d={};try{d=await r.json();}catch{}throw Error(d.message||"Download failed.");}const blob=await r.blob(),objectUrl=URL.createObjectURL(blob),disposition=r.headers.get("Content-Disposition")||"",match=disposition.match(/filename="?([^";]+)"?/i),a=document.createElement("a");a.href=objectUrl;a.download=match?match[1]:"instasave."+format;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(objectUrl),1500);status.textContent=format.toUpperCase()+" download started.";}catch(err){status.textContent=err.message||"Download failed. Please retry.";}finally{btn.disabled=false;btn.removeAttribute("aria-busy");btn.textContent=originalLabel;}}
