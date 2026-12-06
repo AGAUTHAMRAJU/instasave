@@ -158,6 +158,38 @@
       border-top: 1px solid var(--border);
     }
 
+    .paste-btn, .download {
+      border: none;
+      border-radius: 12px;
+      padding: 14px 20px;
+      font-weight: bold;
+      background: var(--accent);
+      color: white;
+    }
+    .paste-btn, .clear-btn { background: var(--bg); color: var(--text); border: 1px solid var(--border); }
+    .clear-btn { display: none; border-radius: 12px; padding: 14px 20px; font-weight: bold; }
+    .clear-btn:hover, .paste-btn:hover { border-color: var(--accent); }
+    .preview-card {
+      display: none;
+      max-width: 690px;
+      margin: 24px auto 0;
+      padding: 18px;
+      text-align: left;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+    }
+    .preview-card video, .preview-card img {
+      display: block;
+      width: 100%;
+      max-height: 420px;
+      object-fit: contain;
+      border-radius: 12px;
+      background: #111;
+      margin: 12px 0;
+    }
+    .preview-owner { color: var(--muted); font-size: 14px; margin-top: 5px; }
+    .download-action { width: 100%; margin-top: 12px; }
     @media(max-width: 650px) {
       header { padding: 0 5%; }
       main { margin: 55px auto; }
@@ -167,10 +199,10 @@
     }
   </style>
 </head>
-<body>
+<body class="dark">
   <header>
     <div class="logo">Insta<span>Save.</span></div>
-    <button class="theme" id="themeBtn">🌙 Dark mode</button>
+    <button class="theme" id="themeBtn">☀️ Light mode</button>
   </header>
 
   <main>
@@ -191,8 +223,17 @@
         aria-label="Instagram media URL"
         required
       >
-      <button class="download" type="submit">Get Media →</button>
+      <button class="paste-btn" type="button" id="pasteBtn">Paste</button>
+      <button class="clear-btn" type="button" id="clearBtn">Clear</button>
+      <button class="download" type="submit" id="loadBtn">Preview Reel →</button>
     </form>
+
+    <section class="preview-card" id="previewCard">
+      <strong id="reelTitle">Reel preview</strong>
+      <p class="preview-owner" id="reelOwner"></p>
+      <video id="reelPreview" controls playsinline preload="metadata"></video>
+      <button class="download download-action" type="button" id="downloadBtn">Download Reel</button>
+    </section>
 	
     <p class="message" id="message">
       Supports eligible public media and authorized content.
@@ -228,6 +269,8 @@
     const themeBtn = document.getElementById("themeBtn");
     const form = document.getElementById("downloadForm");
     const message = document.getElementById("message");
+    const pasteBtn = document.getElementById("pasteBtn");
+    const clearBtn = document.getElementById("clearBtn");
 
     themeBtn.addEventListener("click", () => {
       document.body.classList.toggle("dark");
@@ -237,27 +280,102 @@
     });
 
 
+const API_BASE = "https://instasave-backend-8a6v.onrender.com";
+const mediaInput = document.getElementById("mediaUrl");
+const previewCard = document.getElementById("previewCard");
+const previewVideo = document.getElementById("reelPreview");
+const downloadBtn = document.getElementById("downloadBtn");
+let currentReelUrl = "";
+
+function updateClearButton() {
+  clearBtn.style.display = mediaInput.value.trim() || previewCard.style.display === "block" ? "inline-block" : "none";
+}
+
+function clearReel() {
+  currentReelUrl = "";
+  mediaInput.value = "";
+  previewCard.style.display = "none";
+  updateClearButton();
+  previewVideo.pause();
+  previewVideo.removeAttribute("src");
+  previewVideo.load();
+  message.textContent = "Paste another Instagram Reel link to get started.";
+  updateClearButton();
+  mediaInput.focus();
+}
+
+clearBtn.addEventListener("click", clearReel);
+mediaInput.addEventListener("input", updateClearButton);
+
+pasteBtn.addEventListener("click", async () => {
+  try {
+    const clipboardText = await navigator.clipboard.readText();
+    if (!clipboardText) {
+      message.textContent = "Your clipboard is empty.";
+      return;
+    }
+    mediaInput.value = clipboardText.trim();
+    updateClearButton();
+    message.textContent = "Link pasted. Click Preview Reel.";
+  } catch {
+    mediaInput.focus();
+    message.textContent = "Clipboard access was blocked. Please paste the link manually.";
+  }
+});
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const url = mediaInput.value.trim();
 
-  const url = document.getElementById("mediaUrl").value.trim();
-
-  if (!/^https?:\/\/(www\.)?instagram\.com\/(p|reel|reels|tv)\//i.test(url)) {
-    message.textContent = "Please enter a valid Instagram link.";
+  if (!/^https:\/\/(www\.)?instagram\.com\/(reel|reels)\/[^/?#]+/i.test(url)) {
+    message.textContent = "Please enter a valid Instagram Reel link.";
     return;
   }
 
-  message.textContent = "Downloading your media... Please wait.";
+  currentReelUrl = url;
+  previewCard.style.display = "none";
+  updateClearButton();
+  previewVideo.pause();
+  previewVideo.removeAttribute("src");
+  previewVideo.load();
+  message.textContent = "Loading Reel preview... Please wait.";
 
   try {
-    const response = await fetch("http://127.0.0.1:5000/api/download", {
+    const response = await fetch(`${API_BASE}/api/inspect`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url })
     });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message || "Unable to load Reel.");
 
+    document.getElementById("reelTitle").textContent = result.title || "Instagram Reel";
+    document.getElementById("reelOwner").textContent = `@${result.owner || "instagram_user"} · Ready to download`;
+
+    if (result.preview_url) {
+      previewVideo.src = result.preview_url;
+      previewVideo.style.display = "block";
+    }
+    previewCard.style.display = "block";
+    updateClearButton();
+    message.textContent = "Preview loaded. Click Download Reel when you're ready.";
+  } catch (error) {
+    message.textContent = error.message || "Unable to load this Reel.";
+  }
+});
+
+downloadBtn.addEventListener("click", async () => {
+  if (!currentReelUrl) return;
+  downloadBtn.disabled = true;
+  downloadBtn.textContent = "Preparing download...";
+  message.textContent = "Downloading your Reel... Please wait.";
+
+  try {
+    const response = await fetch(`${API_BASE}/api/download`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: currentReelUrl })
+    });
     if (!response.ok) {
       const result = await response.json();
       throw new Error(result.message || "Download failed.");
@@ -265,26 +383,26 @@ form.addEventListener("submit", async (event) => {
 
     const blob = await response.blob();
     const downloadUrl = URL.createObjectURL(blob);
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = match ? match[1] : "instagram_video_from_instasave_goutham.mp4";
 
     const link = document.createElement("a");
     link.href = downloadUrl;
-    link.download = "instasave-media.mp4";
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
-
-    URL.revokeObjectURL(downloadUrl);
-
+    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
     message.textContent = "Your download has started successfully!";
-
   } catch (error) {
     message.textContent = error.message || "Unable to download. Please try again.";
+  } finally {
+    downloadBtn.disabled = false;
+    downloadBtn.textContent = "Download Reel";
   }
 });
 
-
-
-
-  </script>
+</script>
 </body>
 </html>
