@@ -76,7 +76,7 @@ def valid_reel_url(media_url):
         return False
 
 
-def ydl_options(output_template=None):
+def ydl_options(output_template=None, media_format="mp4"):
     options = {
         "noplaylist": True,
         "quiet": True,
@@ -84,9 +84,21 @@ def ydl_options(output_template=None):
         "socket_timeout": 30,
         "max_filesize": 100 * 1024 * 1024,
         "ffmpeg_location": FFMPEG_PATH,
-        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-        "merge_output_format": "mp4",
     }
+    if media_format == "mp3":
+        options.update({
+            "format": "bestaudio/best",
+            "postprocessors": [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }],
+        })
+    else:
+        options.update({
+            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "merge_output_format": "mp4",
+        })
     if output_template:
         options["outtmpl"] = output_template
     return options
@@ -102,21 +114,24 @@ def safe_owner_name(info):
     return re.sub(r"[^a-zA-Z0-9_-]+", "_", str(owner)).strip("_")[:50] or "instagram_user"
 
 
-def downloaded_file_path(ydl, info):
+def downloaded_file_path(ydl, info, media_format="mp4"):
+    extension = ".mp3" if media_format == "mp3" else ".mp4"
     candidates = []
     for item in info.get("requested_downloads") or []:
         if item.get("filepath"):
-            candidates.append(Path(item["filepath"]))
+            original = Path(item["filepath"])
+            candidates.extend([original.with_suffix(extension), original])
     if info.get("_filename"):
-        candidates.append(Path(info["_filename"]))
+        original = Path(info["_filename"])
+        candidates.extend([original.with_suffix(extension), original])
 
     prepared = Path(ydl.prepare_filename(info))
-    candidates.extend([prepared, prepared.with_suffix(".mp4")])
+    candidates.extend([prepared.with_suffix(extension), prepared])
 
     for candidate in candidates:
         if candidate.exists() and candidate.is_file():
             return candidate
-    raise FileNotFoundError("The processed video file was not created.")
+    raise FileNotFoundError(f"The processed {media_format.upper()} file was not created.")
 
 
 def cleanup_expired_previews():
@@ -271,16 +286,21 @@ def download():
 
     filename = None
     try:
+        media_format = str(data.get("format", "mp4")).lower()
+        if media_format not in {"mp4", "mp3"}:
+            return jsonify({"success": False, "message": "Choose MP4 or MP3 format."}), 400
+
         cleanup_orphaned_files()
         job_id = uuid.uuid4().hex
         output_template = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
 
         with extraction_slot():
-            with YoutubeDL(ydl_options(output_template)) as ydl:
+            with YoutubeDL(ydl_options(output_template, media_format)) as ydl:
                 info = ydl.extract_info(media_url.strip(), download=True)
-                filename = downloaded_file_path(ydl, info)
+                filename = downloaded_file_path(ydl, info, media_format)
 
-        download_name = f"{safe_owner_name(info)}_video_from_instasave_goutham{filename.suffix}"
+        media_label = "audio" if media_format == "mp3" else "video"
+        download_name = f"{safe_owner_name(info)}_{media_label}_from_instasave_goutham{filename.suffix}"
 
         @after_this_request
         def cleanup(response):
