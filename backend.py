@@ -8,6 +8,8 @@ from flask_limiter.util import get_remote_address
 from contextlib import contextmanager
 import imageio_ffmpeg
 import logging
+import os
+import hmac
 import mimetypes
 import re
 import threading
@@ -25,6 +27,7 @@ limiter = Limiter(
 )
 
 FRONTEND_URL = "https://instasave.instasave-goutham.workers.dev"
+GATEWAY_SECRET = os.environ.get("GATEWAY_SECRET", "")
 CORS(
     app,
     resources={r"/api/*": {"origins": [FRONTEND_URL]}},
@@ -152,6 +155,18 @@ def add_security_headers(response):
     return response
 
 
+@app.before_request
+def require_gateway():
+    # The Render service accepts API traffic only from the Cloudflare Worker gateway.
+    # Set the same high-entropy GATEWAY_SECRET in Render and Cloudflare Worker secrets.
+    if request.path.startswith("/api/"):
+        if not GATEWAY_SECRET:
+            return jsonify({"success": False, "message": "API gateway is not configured."}), 503
+        supplied = request.headers.get("X-InstaSave-Gateway", "")
+        if not hmac.compare_digest(supplied, GATEWAY_SECRET):
+            return jsonify({"success": False, "message": "Direct API access is not allowed."}), 403
+
+
 @app.get("/api/health")
 @limiter.limit("30 per minute")
 def health():
@@ -195,7 +210,7 @@ def inspect_reel():
             "title": info.get("title") or "Instagram Reel",
             "owner": safe_owner_name(info),
             "thumbnail": info.get("thumbnail"),
-            "preview_url": f"https://instasave-backend-8a6v.onrender.com/api/preview/{preview_id}",
+            "preview_url": f"{FRONTEND_URL}/api/preview/{preview_id}",
             "duration": info.get("duration")
         })
 
