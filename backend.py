@@ -1,13 +1,14 @@
-from flask import Flask, request, jsonify, send_file, after_this_request, Response, stream_with_context
+from flask import Flask, request, jsonify, send_file, after_this_request
 from flask_cors import CORS
 from yt_dlp import YoutubeDL
 from pathlib import Path
 from urllib.parse import urlparse
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+import imageio_ffmpeg
 import logging
+import mimetypes
 import re
-import requests
 import time
 import uuid
 
@@ -30,7 +31,9 @@ CORS(
 DOWNLOAD_DIR = Path("downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
 
-# Preview links are temporary and remain in memory on this Render instance.
+# imageio-ffmpeg supplies an FFmpeg binary without requiring a system install.
+FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
+
 preview_cache = {}
 PREVIEW_TTL_SECONDS = 15 * 60
 
@@ -50,54 +53,62 @@ def valid_reel_url(media_url):
     )
 
 
-def ydl_options():
-    return {
+def ydl_options(output_template=None):
+    options = {
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 30,
-        "max_filesize": 100 * 1024 * 1024
+        "max_filesize": 100 * 1024 * 1024,
+        "ffmpeg_location": FFMPEG_PATH,
+        # Prefer separate MP4 video + M4A audio, then a combined MP4.
+        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "merge_output_format": "mp4",
     }
+    if output_template:
+        options["outtmpl"] = output_template
+    return options
 
 
-def choose_preview_format(info):
-    """Choose a browser-friendly MP4 format and return its URL and headers."""
-    formats = info.get("formats") or []
+def safe_owner_name(info):
+    owner = (
+        info.get("uploader")
+        or info.get("channel")
+        or info.get("uploader_id")
+        or "instagram_user"
+    )
+    return re.sub(r"[^a-zA-Z0-9_-]+", "_", str(owner)).strip("_")[:50] or "instagram_user"
 
-    # Prefer a single MP4 stream containing both video and audio.
-    candidates = [
-        item for item in formats
-        if item.get("url")
-        and item.get("ext") == "mp4"
-        and item.get("vcodec") not in (None, "none")
-        and item.get("acodec") not in (None, "none")
-    ]
 
-    # Some Instagram extraction results expose video-only formats.
-    if not candidates:
-        candidates = [
-            item for item in formats
-            if item.get("url")
-            and item.get("vcodec") not in (None, "none")
-            and item.get("ext") in ("mp4", "m4v")
-        ]
+def downloaded_file_path(ydl, info):
+    candidates = []
 
-    if candidates:
-        selected = max(
-            candidates,
-            key=lambda item: (
-                item.get("height") or 0,
-                item.get("tbr") or 0
-            )
-        )
-        return selected["url"], selected.get("http_headers") or info.get("http_headers") or {}
+    for item in info.get("requested_downloads") or []:
+        if item.get("filepath"):
+            candidates.append(Path(item["filepath"]))
 
-    # Fallback for extractors that provide a direct URL but no formats list.
-    direct_url = info.get("url")
-    if direct_url:
-        return direct_url, info.get("http_headers") or {}
+    if info.get("_filename"):
+        candidates.append(Path(info["_filename"]))
 
-    raise ValueError("No playable video format was returned by Instagram.")
+    prepared = Path(ydl.prepare_filename(info))
+    candidates.extend([prepared, prepared.with_suffix(".mp4")])
+
+    for candidate in candidates:
+        if candidate.exists() and candidate.is_file():
+            return candidate
+
+    raise FileNotFoundError("The processed video file was not created.")
+
+
+def cleanup_expired_previews():
+    now = time.time()
+    for key, value in list(preview_cache.items()):
+        if now - value["created"] > PREVIEW_TTL_SECONDS:
+            preview_cache.pop(key, None)
+            try:
+                value["path"].unlink(missing_ok=True)
+            except OSError:
+                app.logger.warning("Could not remove expired preview file: %s", value["path"])
 
 
 @app.get("/api/health")
@@ -120,106 +131,67 @@ def inspect_reel():
             "message": "Please enter a valid HTTPS Instagram Reel link."
         }), 400
 
+    preview_path = None
     try:
-        with YoutubeDL(ydl_options()) as ydl:
-            info = ydl.extract_info(media_url.strip(), download=False)
-
-        media_stream_url, media_headers = choose_preview_format(info)
+        cleanup_expired_previews()
 
         preview_id = uuid.uuid4().hex
-        now = time.time()
+        output_template = str(DOWNLOAD_DIR / f"preview_{preview_id}.%(ext)s")
+
+        with YoutubeDL(ydl_options(output_template)) as ydl:
+            info = ydl.extract_info(media_url.strip(), download=True)
+            preview_path = downloaded_file_path(ydl, info)
+
+        if preview_path.suffix.lower() != ".mp4":
+            app.logger.warning("Preview output is not MP4: %s", preview_path.suffix)
+
         preview_cache[preview_id] = {
-            "url": media_stream_url,
-            "headers": media_headers,
-            "created": now
+            "path": preview_path,
+            "created": time.time()
         }
-
-        # Remove expired preview entries.
-        for key, value in list(preview_cache.items()):
-            if now - value["created"] > PREVIEW_TTL_SECONDS:
-                preview_cache.pop(key, None)
-
-        owner = info.get("uploader") or info.get("channel") or info.get("uploader_id") or "instagram_user"
 
         return jsonify({
             "success": True,
             "title": info.get("title") or "Instagram Reel",
-            "owner": owner,
+            "owner": safe_owner_name(info),
             "thumbnail": info.get("thumbnail"),
             "preview_url": f"https://instasave-backend-8a6v.onrender.com/api/preview/{preview_id}",
             "duration": info.get("duration")
         })
 
     except Exception as error:
-        app.logger.exception("Reel inspection failed: %s", error)
+        app.logger.exception("Reel preview preparation failed: %s", error)
+        if preview_path and preview_path.exists():
+            preview_path.unlink(missing_ok=True)
         return jsonify({
             "success": False,
-            "message": "Unable to load this Reel preview. It may be unavailable, or Instagram may not provide a playable format."
+            "message": "Unable to prepare this Reel preview with audio. Please try another public Reel."
         }), 400
 
 
 @app.get("/api/preview/<preview_id>")
 @limiter.limit("30 per minute")
 def preview_reel(preview_id):
+    cleanup_expired_previews()
     item = preview_cache.get(preview_id)
-    if not item or time.time() - item["created"] > PREVIEW_TTL_SECONDS:
-        preview_cache.pop(preview_id, None)
+
+    if not item or not item["path"].exists():
         return jsonify({
             "success": False,
             "message": "Preview expired. Please load the Reel again."
         }), 404
 
-    headers = dict(item["headers"])
-    range_header = request.headers.get("Range")
-    if range_header:
-        headers["Range"] = range_header
-
-    try:
-        upstream = requests.get(
-            item["url"],
-            headers=headers,
-            stream=True,
-            timeout=(15, 60),
-            allow_redirects=True
-        )
-
-        if upstream.status_code not in (200, 206):
-            app.logger.warning("Preview upstream returned HTTP %s", upstream.status_code)
-            upstream.close()
-            return jsonify({
-                "success": False,
-                "message": "Instagram's video server did not allow preview playback. Please try downloading instead."
-            }), 502
-
-        response_headers = {}
-        for name in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
-            if name in upstream.headers:
-                response_headers[name] = upstream.headers[name]
-
-        response_headers.setdefault("Content-Type", "video/mp4")
-        response_headers["Cache-Control"] = "no-store"
-
-        def generate():
-            try:
-                for chunk in upstream.iter_content(chunk_size=64 * 1024):
-                    if chunk:
-                        yield chunk
-            finally:
-                upstream.close()
-
-        return Response(
-            stream_with_context(generate()),
-            status=upstream.status_code,
-            headers=response_headers,
-            direct_passthrough=True
-        )
-
-    except requests.RequestException as error:
-        app.logger.exception("Preview streaming failed: %s", error)
-        return jsonify({
-            "success": False,
-            "message": "Unable to stream this Reel preview right now."
-        }), 502
+    content_type = mimetypes.guess_type(str(item["path"]))[0] or "video/mp4"
+    response = send_file(
+        item["path"],
+        mimetype=content_type,
+        as_attachment=False,
+        conditional=True,
+        etag=True
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Accept-Ranges"] = "bytes"
+    return response
 
 
 @app.post("/api/download")
@@ -235,26 +207,15 @@ def download():
         }), 400
 
     filename = None
-
     try:
         job_id = uuid.uuid4().hex
         output_template = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
-        options = {
-            **ydl_options(),
-            "outtmpl": output_template,
-            "format": "best"
-        }
 
-        with YoutubeDL(options) as ydl:
+        with YoutubeDL(ydl_options(output_template)) as ydl:
             info = ydl.extract_info(media_url.strip(), download=True)
-            filename = Path(ydl.prepare_filename(info))
+            filename = downloaded_file_path(ydl, info)
 
-        if not filename.exists():
-            raise FileNotFoundError("Downloaded file not found.")
-
-        owner = info.get("uploader") or info.get("channel") or info.get("uploader_id") or "instagram_user"
-        safe_owner = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(owner)).strip("_")[:50]
-        download_name = f"{safe_owner or 'instagram_user'}_video_from_instasave_goutham{filename.suffix}"
+        download_name = f"{safe_owner_name(info)}_video_from_instasave_goutham{filename.suffix}"
 
         @after_this_request
         def cleanup(response):
@@ -264,14 +225,14 @@ def download():
         return send_file(
             filename,
             as_attachment=True,
-            download_name=download_name
+            download_name=download_name,
+            mimetype=mimetypes.guess_type(str(filename))[0] or "application/octet-stream"
         )
 
     except Exception as error:
         app.logger.exception("Reel download failed: %s", error)
         if filename and filename.exists():
             filename.unlink(missing_ok=True)
-
         return jsonify({
             "success": False,
             "message": "Unable to download this Reel. Please try another public link."
