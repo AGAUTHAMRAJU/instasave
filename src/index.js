@@ -1,5 +1,5 @@
 const BACKEND_ORIGIN = "https://instasave-backend-8a6v.onrender.com";
-const FRONTEND_ORIGIN = "https://instasave.instasave-goutham.workers.dev";
+const FRONTEND_ORIGIN = "https://gminsta.instasave-goutham.workers.dev";
 
 export default {
   async fetch(request, env) {
